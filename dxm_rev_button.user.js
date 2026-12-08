@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DX Medical Revive Request Button
 // @namespace    https://www.github.com/gredrah
-// @version      1.9.5
+// @version      1.9.6
 // @author       gredra [1996198]
 // @description  Branded DX Medical (DXM) revive request button for Torn
 // @match        https://www.torn.com/*
@@ -10,6 +10,7 @@
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @connect      divisonx.com
+// @connect      api.torn.com
 // @license      MIT
 // @downloadURL https://update.greasyfork.org/scripts/598649/DX%20Medical%20Revive%20Request%20Button.user.js
 // @updateURL https://update.greasyfork.org/scripts/598649/DX%20Medical%20Revive%20Request%20Button.meta.js
@@ -18,7 +19,7 @@
 (function () {
     'use strict';
 
-    const SCRIPT_VERSION = "1.9.5";
+    const SCRIPT_VERSION = "1.9.6";
     const CONFIG_KEY = "dxm_revive_config";
     const API_BASE = "https://divisonx.com/api/dashboard/revive";
 
@@ -151,10 +152,27 @@
             .dxm-rev-hstatus.is-offline { color: #f87171; }
             .dxm-rev-hstatus.is-offline .dxm-rev-hstatus-dot { background: #ef4444; box-shadow: 0 0 6px #ef4444; }
             .dxm-rev-actions {
-                display: flex; justify-content: flex-end; gap: 8px;
+                display: flex; align-items: center; justify-content: space-between; gap: 12px;
                 position: sticky; bottom: -20px; margin: 0 -20px -20px; padding: 10px 20px;
                 background: #1c1c1e; border-top: 1px solid rgba(255,255,255,.06);
             }
+            .dxm-rev-target-status { margin: 0 0 12px; padding: 9px 10px; border: 1px solid #3a3a3d; border-radius: 8px; background: #26262a; color: #d1d5db; font-size: 12px; line-height: 1.4; }
+            .dxm-rev-target-status strong { color: ${YELLOW}; }
+            .dxm-rev-eligibility {
+                display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 9px 10px;
+                border: 1px solid #3a3a3d; border-radius: 8px; background: #26262a; color: #d1d5db;
+                font-size: 12px; line-height: 1.4; font-weight: 600;
+            }
+            .dxm-rev-eligibility::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; flex-shrink: 0; }
+            .dxm-rev-eligibility.is-on { color: #34d399; border-color: rgba(52,211,153,.35); background: rgba(5,150,105,.12); }
+            .dxm-rev-eligibility.is-on::before { background: #22c55e; box-shadow: 0 0 6px #22c55e; }
+            .dxm-rev-eligibility.is-off, .dxm-rev-eligibility.is-error { color: #f87171; border-color: rgba(248,113,113,.35); background: rgba(220,38,38,.12); }
+            .dxm-rev-eligibility.is-off::before, .dxm-rev-eligibility.is-error::before { background: #ef4444; box-shadow: 0 0 6px #ef4444; }
+            .dxm-rev-eligibility.is-checking { color: #fbbf24; border-color: rgba(251,191,36,.3); }
+            .dxm-rev-eligibility.is-checking::before { background: #f59e0b; box-shadow: 0 0 6px #f59e0b; }
+            .dxm-rev-contract-note { flex: 1; margin: 0; color: #9ca3af; font-size: 11px; line-height: 1.4; }
+            .dxm-rev-contract-note a { color: ${YELLOW}; text-decoration: underline; }
+            .dxm-rev-actions-buttons { display: flex; flex-shrink: 0; gap: 8px; }
             .dxm-rev-btn2 { padding: 8px 14px; border: none; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
             .dxm-rev-btn2-primary { background: ${YELLOW}; color: #3a2606; }
             .dxm-rev-btn2-primary:disabled { opacity: .5; cursor: not-allowed; }
@@ -389,6 +407,35 @@
         });
     }
 
+    function resolveTargetPlayer() {
+        const pageUrl = new URL(window.location.href);
+        const isProfilePage = /(?:^|\/)(profiles?|user)(?:\.php)?$/i.test(pageUrl.pathname);
+
+        if (isProfilePage) {
+            for (const key of ['XID', 'userID', 'id']) {
+                const value = pageUrl.searchParams.get(key);
+                if (/^\d+$/.test(value || '')) {
+                    return { id: value, source: 'current profile' };
+                }
+            }
+        }
+
+        try {
+            const savedTarget = GM_getValue(CONFIG_KEY + "_target", null);
+            if (/^\d+$/.test(savedTarget?.id || '')) {
+                return { id: savedTarget.id, source: 'most recent target' };
+            }
+        } catch {
+            // Storage access can fail; report that no target is available below.
+        }
+        toast("No target player ID found. Navigate to a player's profile or set a target manually.", false);
+        return null;
+    }
+
+    function getTargetPlayerId() {
+        return resolveTargetPlayer()?.id || null;
+    }
+
     function showPriceModal(apiKey) {
         injectStyles();
         const saved = GM_getValue(CONFIG_KEY, null);
@@ -406,65 +453,160 @@
             <div class="dxm-rev-body">
                 <div class="dxm-rev-tabs">
                     <button class="dxm-rev-tab is-active" data-tab="single">Single Revive</button>
-                    <button class="dxm-rev-tab" data-tab="contract">Contract</button>
+                    <button class="dxm-rev-tab" data-tab="target">Targeted Revive</button>
                 </div>
 
                 <div class="dxm-rev-panel" data-panel="single">
+                    <div id="dxm-single-eligibility" class="dxm-rev-eligibility is-checking" role="status" aria-live="polite">Checking revive setting…</div>
                     <label class="dxm-rev-label">Required Revive Skill</label>
-                    <select id="dxm-skill-select" class="dxm-rev-select"><option>Any</option><option>At least 75%</option><option>Full (100%)</option></select>
+                    <select id="dxm-single-skill-select" class="dxm-rev-select"><option>Any</option><option>At least 75%</option><option>Full (100%)</option></select>
                     <label class="dxm-rev-label">Revive Price</label>
                     <div class="dxm-rev-price-row">
-                        <div id="dxm-price-display" class="dxm-rev-price-val"></div>
-                        <button id="dxm-switch-type" type="button" class="dxm-rev-switch"></button>
+                        <div id="dxm-single-price-display" class="dxm-rev-price-val"></div>
+                        <button id="dxm-single-switch-type" type="button" class="dxm-rev-switch"></button>
                     </div>
-                    <p id="dxm-perk-note" class="dxm-rev-note" style="display:none">As a DX member, your revive is discounted. Please pay the above amount to your reviver.</p>
+                    <p id="dxm-single-perk-note" class="dxm-rev-note" style="display:none">As a DX member, your revive is discounted. Please pay the above amount to your reviver.</p>
                 </div>
 
-                <div class="dxm-rev-panel is-hidden" data-panel="contract">
-                    <label class="dxm-rev-label">Contract Details <span style="color:#f87171;font-weight:400">*</span></label>
-                    <textarea id="dxm-c-notes" class="dxm-rev-textarea" placeholder="Details of your request"></textarea>
-                    <p class="dxm-rev-note">Please provide an estimated # of revives and start date. A contract specialist will reach out to you.</p>
+                <div class="dxm-rev-panel is-hidden" data-panel="target">
+                    <label class="dxm-rev-label">Targeted Player</label>
+                    <div id="dxm-target-status" class="dxm-rev-target-status">Resolving target…</div>
+                    <div id="dxm-target-eligibility" class="dxm-rev-eligibility is-checking" role="status" aria-live="polite">Checking revive setting…</div>
+                    <select id="dxm-target-skill-select" class="dxm-rev-select"><option>Any</option><option>At least 75%</option><option>Full (100%)</option></select>
+                    <label class="dxm-rev-label">Revive Price</label>
+                    <div class="dxm-rev-price-row">
+                        <div id="dxm-target-price-display" class="dxm-rev-price-val"></div>
+                        <button id="dxm-target-switch-type" type="button" class="dxm-rev-switch"></button>
+                    </div>
+                    <p id="dxm-rev-target-note" class="dxm-rev-note">Targeted revives use the current page's player ID. The service will also allow repeated revives on the same target without navigating to their profile, but it will reset if you navigate to another player page. Review the targeted player <b>carefully</b> before sending the request.</p>
                 </div>
 
                 <div class="dxm-rev-actions">
-                    <button id="dxm-close" class="dxm-rev-btn2 dxm-rev-btn2-ghost">Cancel</button>
-                    <button id="dxm-send" class="dxm-rev-btn2 dxm-rev-btn2-primary">Send</button>
+                    <p class="dxm-rev-contract-note">For bulk revives or complex requests, reach out to <a href="https://www.torn.com/factions.php?step=profile&userID=2509464">DXM leadership</a>.</p>
+                    <div class="dxm-rev-actions-buttons">
+                        <button id="dxm-close" class="dxm-rev-btn2 dxm-rev-btn2-ghost">Cancel</button>
+                        <button id="dxm-send" class="dxm-rev-btn2 dxm-rev-btn2-primary">Send</button>
+                    </div>
                 </div>
             </div>
         `;
 
+
         document.body.appendChild(overlay);
         overlay.appendChild(modal);
 
-        const skillS = modal.querySelector('#dxm-skill-select');
-        const priceDisplay = modal.querySelector('#dxm-price-display');
-        const switchBtn = modal.querySelector('#dxm-switch-type');
-        const perkNote = modal.querySelector('#dxm-perk-note');
+        let activeTab = 'single';
+        const singleSkill = modal.querySelector('#dxm-single-skill-select');
+        const targetSkill = modal.querySelector('#dxm-target-skill-select');
+        const singlePrice = modal.querySelector('#dxm-single-price-display');
+        const targetPrice = modal.querySelector('#dxm-target-price-display');
+        const singleSwitch = modal.querySelector('#dxm-single-switch-type');
+        const targetSwitch = modal.querySelector('#dxm-target-switch-type');
+        const targetStatus = modal.querySelector('#dxm-target-status');
+        const singleEligibility = modal.querySelector('#dxm-single-eligibility');
+        const targetEligibility = modal.querySelector('#dxm-target-eligibility');
+        const singlePerkNote = modal.querySelector('#dxm-single-perk-note');
+        const sendBtn = modal.querySelector('#dxm-send');
+        const statusEl = modal.querySelector('#dxm-status');
+        const statusTxt = statusEl.querySelector('.dxm-rev-hstatus-txt');
+        let serviceReady = serviceOnline === true;
+        let eligibilityState = null;
+        let eligibilityKey = null;
+        let eligibilityCheckToken = 0;
+        const syncSendButton = () => { sendBtn.disabled = !serviceReady || eligibilityState !== true; };
+        const setEligibilityIndicator = (indicator, state, message) => {
+            indicator.className = `dxm-rev-eligibility is-${state}`;
+            indicator.textContent = message;
+        };
+        const refreshEligibility = () => {
+            const targetId = activeTab === 'target' ? getTargetPlayerId() : null;
+            const key = `${activeTab}:${targetId || 'self'}`;
+            if (key === eligibilityKey) return;
+
+            eligibilityKey = key;
+            eligibilityState = null;
+            const token = ++eligibilityCheckToken;
+            const indicator = activeTab === 'target' ? targetEligibility : singleEligibility;
+            setEligibilityIndicator(indicator, 'checking', 'Checking revive setting…');
+            syncSendButton();
+
+            if (activeTab === 'target' && !targetId) {
+                setEligibilityIndicator(indicator, 'off', 'No target available to check.');
+                return;
+            }
+
+            checkTargetRevivable(apiKey, targetId).then((eligibility) => {
+                if (token !== eligibilityCheckToken) return;
+                const allowed = eligibility.revivable && eligibility.inHospital;
+                eligibilityState = allowed;
+                let message;
+                if (!eligibility.revivable) {
+                    message = 'Revives are OFF';
+                } else if (!eligibility.inHospital) {
+                    message = activeTab === 'target'
+                        ? 'Revives are ON · Player is not in hospital'
+                        : 'Revives are ON · You are not in hospital';
+                } else {
+                    message = activeTab === 'target'
+                        ? 'Revives are ON · Player is in hospital'
+                        : 'Revives are ON · You are in hospital';
+                }
+                setEligibilityIndicator(indicator, allowed ? 'on' : 'off', message);
+                syncSendButton();
+            }).catch(() => {
+                if (token !== eligibilityCheckToken) return;
+                setEligibilityIndicator(indicator, 'error', 'Unable to verify eligibility. Request is blocked.');
+                syncSendButton();
+            });
+        };
 
         // Payment type is a toggle (Xanax <-> Cash); the price is derived from the
-        // skill — 2 for Full (100%), 1 for Any / At least 75%. DX members get the
-        // perk: half price, cash only (set once the member check returns).
+        // skill — 2 for Full (100%), 1 for Any / At least 75%. Standard DX members
+        // get half price on non-targeted revives, but targeted revives are never discounted.
         let payType = saved?.type === "Cash" ? "Cash" : "Xanax";
         let perkMode = false;
-        if (saved?.skill) skillS.value = saved.skill;
+        if (saved?.skill) {
+            singleSkill.value = saved.skill;
+            targetSkill.value = saved.skill;
+        }
 
+        const getActiveSkill = () => activeTab === 'target' ? targetSkill : singleSkill;
         const priceFor = () => {
-            if (perkMode) return skillS.value === "Full (100%)" ? "1m" : "500k";
-            const units = skillS.value === "Full (100%)" ? 2 : 1;
+            const skill = getActiveSkill().value;
+            if (activeTab === 'single' && perkMode) {
+                return skill === "Full (100%)" ? "1m" : "500k";
+            }
+            const units = skill === "Full (100%)" ? 2 : 1;
             return payType === "Cash" ? `${units}m` : `${units} Xanax`;
         };
         const update = () => {
-            priceDisplay.textContent = priceFor();
-            switchBtn.style.display = perkMode ? "none" : "";
-            switchBtn.textContent = payType === "Cash" ? "Switch to Xanax" : "Switch to Cash";
-            perkNote.style.display = perkMode ? "" : "none";
+            const controls = activeTab === 'target'
+                ? { price: targetPrice, switchBtn: targetSwitch }
+                : { price: singlePrice, switchBtn: singleSwitch };
+            controls.price.textContent = priceFor();
+            controls.switchBtn.style.display = activeTab === 'single' && perkMode ? "none" : "";
+            controls.switchBtn.textContent = payType === "Cash" ? "Switch to Xanax" : "Switch to Cash";
+            singlePerkNote.style.display = activeTab === 'single' && perkMode ? "" : "none";
+
+            if (activeTab === 'target') {
+                const target = resolveTargetPlayer();
+                if (target) {
+                    targetStatus.innerHTML = `Target locked to <strong>#${target.id}</strong> — from ${target.source}.`;
+                } else {
+                    targetStatus.textContent = 'No target available. Open a player profile or send one targeted revive first.';
+                }
+            }
+            refreshEligibility();
         };
-        switchBtn.onclick = () => { payType = payType === "Cash" ? "Xanax" : "Cash"; update(); };
-        skillS.onchange = update;
+        for (const switchBtn of [singleSwitch, targetSwitch]) {
+            switchBtn.onclick = () => { payType = payType === "Cash" ? "Xanax" : "Cash"; update(); };
+        }
+        singleSkill.onchange = update;
+        targetSkill.onchange = update;
         update();
 
-        // DX members pay half (cash only). Server checks their faction; flip to
-        // perk pricing when it confirms membership.
+        // DX members pay half (cash only) for standard revives. Server checks their faction;
+        // enable perk pricing, while keeping targeted revive requests at full standard price.
         checkMembership(apiKey, (member) => {
             if (!member) return;
             perkMode = true;
@@ -472,34 +614,30 @@
             update();
         });
 
-        const cNotes = modal.querySelector('#dxm-c-notes');
-
-        let activeTab = 'single';
         modal.querySelectorAll('.dxm-rev-tab').forEach((tab) => {
             tab.onclick = () => {
                 activeTab = tab.dataset.tab;
                 modal.querySelectorAll('.dxm-rev-tab').forEach(t => t.classList.toggle('is-active', t === tab));
                 modal.querySelectorAll('.dxm-rev-panel').forEach(p => p.classList.toggle('is-hidden', p.dataset.panel !== activeTab));
+                update();
             };
         });
 
-        const statusEl = modal.querySelector('#dxm-status');
-        const statusTxt = statusEl.querySelector('.dxm-rev-hstatus-txt');
-        const sendBtn = modal.querySelector('#dxm-send');
         const applyStatus = (online) => {
             statusEl.className = 'dxm-rev-hstatus';
             if (online === true) {
                 statusEl.classList.add('is-online');
                 statusTxt.textContent = "Online";
-                sendBtn.disabled = false;
+                serviceReady = true;
             } else if (online === false) {
                 statusEl.classList.add('is-offline');
                 statusTxt.textContent = "Offline";
-                sendBtn.disabled = true;
+                serviceReady = false;
             } else {
                 statusTxt.textContent = "Checking...";
-                sendBtn.disabled = true;
+                serviceReady = false;
             }
+            syncSendButton();
         };
         applyStatus(serviceOnline);
         fetchServiceStatus((online) => { serviceOnline = online; paintDots(); applyStatus(online); });
@@ -509,20 +647,25 @@
                 overlay.remove();
                 return;
             }
-            if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+            if (overlay.parentNode) overlay.childNode.remove(overlay);
         };
 
         sendBtn.onclick = () => {
             if (sendBtn.disabled) return;
             if (activeTab === 'single') {
-                const data = { mode: 'single', type: payType, price: priceFor(), skill: skillS.value };
-                GM_setValue(CONFIG_KEY, { type: data.type, price: data.price, skill: data.skill });
+                const data = { mode: 'single', type: payType, price: priceFor(), skill: singleSkill.value };
+                GM_setValue(CONFIG_KEY, { mode: data.mode, type: data.type, price: data.price, skill: data.skill });
                 paintQuickTips();
                 sendToController(data, apiKey);
-            } else {
-                const notes = cNotes.value.trim();
-                if (!notes) { toast("Please add contract details", false); cNotes.focus(); return; }
-                sendContract({ notes }, apiKey);
+            } else if (activeTab === 'target') {
+                const targetId = getTargetPlayerId();
+                if (!targetId) {
+                    toast("No target player ID found on this page, or saved in storage.", false); return;
+                }
+                const data = { mode: 'target', id: targetId, type: payType, price: priceFor(), skill: targetSkill.value };
+                GM_setValue(CONFIG_KEY + "_target", { mode: data.mode, id: data.id, type: data.type, price: data.price, skill: data.skill });
+                paintQuickTips();
+                sendToController(data, apiKey);
             }
             closeModal();
         };
@@ -533,11 +676,78 @@
     }
 
     function sendToController(data, apiKey) {
+        const targetId = data.mode === "target" ? data.id : null;
+        checkTargetRevivable(apiKey, targetId).then((eligibility) => {
+            if (!eligibility.revivable) {
+                toast("Revive request blocked: the player has revives disabled.", false);
+                return;
+            }
+            if (!eligibility.inHospital) {
+                toast(data.mode === "target"
+                    ? "Targeted revive blocked: the player is not in hospital."
+                    : "Revive request blocked: you are not in hospital.", false);
+                return;
+            }
+
+            postRequestToController(data, apiKey);
+        }).catch(() => {
+            toast("Could not verify revive eligibility with Torn. Request was not sent.", false);
+        });
+    }
+
+    function checkTargetRevivable(apiKey, targetId) {
+        if (targetId !== null && !/^\d+$/.test(String(targetId))) {
+            return Promise.reject(new Error("Invalid target player ID."));
+        }
+
+        const profileUrl = targetId
+            ? `https://api.torn.com/v2/user/${encodeURIComponent(targetId)}/profile`
+            : "https://api.torn.com/v2/user/?selections=profile";
+
+        return new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+                method: "GET",
+                url: profileUrl,
+                headers: {
+                    "Accept": "application/json",
+                    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                    "X-Http-Status-Codes": "true",
+                    "Authorization": `ApiKey ${apiKey}`
+                },
+                onload: (res) => {
+                    if (res.status < 200 || res.status >= 300) {
+                        reject(new Error(`Torn profile check failed (${res.status}).`));
+                        return;
+                    }
+
+                    try {
+                        const profile = JSON.parse(res.responseText)?.profile;
+                        if (typeof profile?.revivable !== "boolean" ||
+                            typeof profile?.status?.state !== "string") {
+                            reject(new Error("Torn profile response did not include required eligibility status."));
+                            return;
+                        }
+                        resolve({
+                            revivable: profile.revivable,
+                            inHospital: profile.status?.state?.toLowerCase() === "hospital"
+                        });
+                    } catch (error) {
+                        reject(error);
+                    }
+                },
+                onerror: () => reject(new Error("Torn profile request failed.")),
+                ontimeout: () => reject(new Error("Torn profile request timed out."))
+            });
+        });
+    }
+
+    function postRequestToController(data, apiKey) {
+        const requestMode = data.mode === "target" ? "target" : "single";
         GM_xmlhttpRequest({
             method: "POST",
             url: `${API_BASE}/script`,
             headers: { "Content-Type": "application/json" },
-            data: JSON.stringify({ apiKey, ...data, scriptVersion: SCRIPT_VERSION }),
+            data: JSON.stringify({ apiKey, ...data, mode: requestMode, scriptVersion: SCRIPT_VERSION }),
             onload: (res) => {
                 let body = {};
                 try { body = JSON.parse(res.responseText); } catch (e) {}
@@ -547,24 +757,6 @@
                 toast(msg, ok);
             },
             onerror: () => toast("Request failed (network error)", false)
-        });
-    }
-
-    function sendContract(data, apiKey) {
-        GM_xmlhttpRequest({
-            method: "POST",
-            url: `${API_BASE}/contract`,
-            headers: { "Content-Type": "application/json" },
-            data: JSON.stringify({ apiKey, ...data, scriptVersion: SCRIPT_VERSION }),
-            onload: (res) => {
-                let body = {};
-                try { body = JSON.parse(res.responseText); } catch (e) {}
-                const ok = res.status >= 200 && res.status < 300 && body.success !== false;
-                const msg = ok ? `Future revive request sent`
-                    : (body.message || `Request failed (${res.status})`);
-                toast(msg, ok);
-            },
-            onerror: () => toast("Contract request failed (network error)", false)
         });
     }
 
