@@ -324,6 +324,7 @@
     };
 
     const injectButtons = () => {
+        acquireTargetFromLocation();
         injectStyles();
 
         const layoutMode = getLayoutMode();
@@ -407,18 +408,28 @@
         });
     }
 
-    function resolveTargetPlayer() {
+    function acquireTargetFromLocation() {
         const pageUrl = new URL(window.location.href);
         const isProfilePage = /(?:^|\/)(profiles?|user)(?:\.php)?$/i.test(pageUrl.pathname);
 
-        if (isProfilePage) {
-            for (const key of ['XID', 'userID', 'id']) {
-                const value = pageUrl.searchParams.get(key);
-                if (/^\d+$/.test(value || '')) {
-                    return { id: value, source: 'current profile' };
+        if (!isProfilePage) return null;
+
+        for (const key of ['XID', 'userID', 'id']) {
+            const value = pageUrl.searchParams.get(key);
+            if (/^\d+$/.test(value || '')) {
+                const savedTarget = GM_getValue(CONFIG_KEY + "_target", null);
+                if (savedTarget?.id !== value) {
+                    GM_setValue(CONFIG_KEY + "_target", { mode: 'target', id: value });
                 }
+                return { id: value, source: 'current profile' };
             }
         }
+        return null;
+    }
+
+    function resolveTargetPlayer() {
+        const currentTarget = acquireTargetFromLocation();
+        if (currentTarget) return currentTarget;
 
         try {
             const savedTarget = GM_getValue(CONFIG_KEY + "_target", null);
@@ -428,7 +439,6 @@
         } catch {
             // Storage access can fail; report that no target is available below.
         }
-        toast("No target player ID found. Navigate to a player's profile or set a target manually.", false);
         return null;
     }
 
@@ -663,7 +673,6 @@
                     toast("No target player ID found on this page, or saved in storage.", false); return;
                 }
                 const data = { mode: 'target', id: targetId, type: payType, price: priceFor(), skill: targetSkill.value };
-                GM_setValue(CONFIG_KEY + "_target", { mode: data.mode, id: data.id, type: data.type, price: data.price, skill: data.skill });
                 paintQuickTips();
                 sendToController(data, apiKey);
             }
