@@ -31,6 +31,7 @@
 
     let serviceOnline = null;
     let dxMemberCache = null;
+    const targetNameCheckCache = new Set();
     const registerMenuCommand = typeof GM_registerMenuCommand === 'function' ? GM_registerMenuCommand : null;
 
     const injectStyles = () => {
@@ -408,6 +409,31 @@
         });
     }
 
+    function saveAcquiredTarget(id, name) {
+        if (!/^\d+$/.test(String(id || ''))) return;
+        const savedTarget = GM_getValue(CONFIG_KEY + "_target", null);
+        GM_setValue(CONFIG_KEY + "_target", {
+            mode: 'target',
+            id: String(id),
+            name: typeof name === 'string' && name.trim() ? name.trim() : (savedTarget?.id === String(id) ? savedTarget.name : null)
+        });
+    }
+
+    function escapeHtml(value) {
+        return String(value ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
+    }
+
+    function formatTargetLabel(target) {
+        const id = String(target?.id || '');
+        const name = typeof target?.name === 'string' ? target.name.trim() : '';
+        return name ? `${name} [${id}]` : `#${id}`;
+    }
+
     function acquireTargetFromLocation() {
         const pageUrl = new URL(window.location.href);
         const isProfilePage = /(?:^|\/)(profiles?|user)(?:\.php)?$/i.test(pageUrl.pathname);
@@ -419,9 +445,24 @@
             if (/^\d+$/.test(value || '')) {
                 const savedTarget = GM_getValue(CONFIG_KEY + "_target", null);
                 if (savedTarget?.id !== value) {
-                    GM_setValue(CONFIG_KEY + "_target", { mode: 'target', id: value });
+                    saveAcquiredTarget(value, null);
                 }
-                return { id: value, source: 'current profile' };
+
+                const target = {
+                    id: value,
+                    name: savedTarget?.id === value && typeof savedTarget.name === 'string' ? savedTarget.name : null,
+                    source: 'current profile'
+                };
+
+                const apiKey = GM_getValue("torn_api_key", null);
+                if (!target.name && apiKey && !targetNameCheckCache.has(value)) {
+                    targetNameCheckCache.add(value);
+                    checkTargetRevivable(apiKey, value).then((eligibility) => {
+                        if (eligibility.name) saveAcquiredTarget(value, eligibility.name);
+                    }).catch(() => {});
+                }
+
+                return target;
             }
         }
         return null;
@@ -434,7 +475,7 @@
         try {
             const savedTarget = GM_getValue(CONFIG_KEY + "_target", null);
             if (/^\d+$/.test(savedTarget?.id || '')) {
-                return { id: savedTarget.id, source: 'most recent target' };
+                return { id: savedTarget.id, name: savedTarget.name || null, source: 'most recent target' };
             }
         } catch {
             // Storage access can fail; report that no target is available below.
@@ -547,6 +588,10 @@
 
             checkTargetRevivable(apiKey, targetId).then((eligibility) => {
                 if (token !== eligibilityCheckToken) return;
+                if (activeTab === 'target' && eligibility.name) {
+                    saveAcquiredTarget(targetId, eligibility.name);
+                    targetStatus.innerHTML = `Target locked to <strong>${escapeHtml(formatTargetLabel({ id: targetId, name: eligibility.name }))}</strong> — from ${escapeHtml(resolveTargetPlayer()?.source || 'most recent target')}.`;
+                }
                 const allowed = eligibility.revivable && eligibility.inHospital;
                 eligibilityState = allowed;
                 let message;
@@ -601,7 +646,7 @@
             if (activeTab === 'target') {
                 const target = resolveTargetPlayer();
                 if (target) {
-                    targetStatus.innerHTML = `Target locked to <strong>#${target.id}</strong> — from ${target.source}.`;
+                    targetStatus.innerHTML = `Target locked to <strong>${escapeHtml(formatTargetLabel(target))}</strong> — from ${escapeHtml(target.source)}.`;
                 } else {
                     targetStatus.textContent = 'No target available. Open a player profile or send one targeted revive first.';
                 }
@@ -668,11 +713,12 @@
                 paintQuickTips();
                 sendToController(data, apiKey);
             } else if (activeTab === 'target') {
-                const targetId = getTargetPlayerId();
+                const target = resolveTargetPlayer();
+                const targetId = target?.id || null;
                 if (!targetId) {
                     toast("No target player ID found on this page, or saved in storage.", false); return;
                 }
-                const data = { mode: 'target', id: targetId, type: payType, price: priceFor(), skill: targetSkill.value };
+                const data = { mode: 'target', id: targetId, name: target.name || null, type: payType, price: priceFor(), skill: targetSkill.value };
                 paintQuickTips();
                 sendToController(data, apiKey);
             }
@@ -738,7 +784,10 @@
                         }
                         resolve({
                             revivable: profile.revivable,
-                            inHospital: profile.status?.state?.toLowerCase() === "hospital"
+                            inHospital: profile.status?.state?.toLowerCase() === "hospital",
+                            name: typeof profile.name === "string" && profile.name.trim()
+                                ? profile.name.trim()
+                                : (typeof profile.basic?.name === "string" && profile.basic.name.trim() ? profile.basic.name.trim() : null)
                         });
                     } catch (error) {
                         reject(error);
